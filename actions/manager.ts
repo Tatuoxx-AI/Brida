@@ -112,7 +112,10 @@ export async function mgrMarkEventsRead() {
 // =============================================================================
 // Agenda
 // =============================================================================
-export type MgrDayCount = { date: string; total: number; pending: number; blocked: boolean };
+/** blocked = salão inteiro fechado; staffOff = nomes das profissionais com a agenda fechada nesse dia. */
+export type MgrDayCount = { date: string; total: number; pending: number; blocked: boolean; staffOff: string[] };
+/** Bloqueio de agenda. staff_id null = salão inteiro. from/to = dias inclusivos (Europe/Lisbon). */
+export type MgrBlock = { id: string; staff_id: string | null; staff: string | null; from: string; to: string; reason: string | null };
 export type MgrAppointment = {
   id: string;
   code: string;
@@ -160,7 +163,11 @@ export async function mgrMonth(month: string): Promise<MgrDayCount[]> {
               where (a.start_time at time zone $2)::date = days.day and a.status = 'pending')::int as pending,
             exists (select 1 from public.blocked_slots b
                      where b.staff_id is null
-                       and tstzrange(b.start_time, b.end_time) @> ((days.day + time '12:00') at time zone $2)) as blocked
+                       and tstzrange(b.start_time, b.end_time) @> ((days.day + time '12:00') at time zone $2)) as blocked,
+            coalesce((select array_agg(distinct p.name order by p.name)
+                        from public.blocked_slots b join public.profiles p on p.id = b.staff_id
+                       where tstzrange(b.start_time, b.end_time, '[)')
+                             && tstzrange(days.day at time zone $2, (days.day + 1) at time zone $2, '[)')), '{}') as "staffOff"
        from days order by days.day`,
     [`${month}-01`, TZ],
   );
@@ -199,15 +206,58 @@ export async function mgrSetStatus(id: string, status: AppointmentStatus): Promi
   }
 }
 
-export async function mgrBlockedDays(): Promise<{ id: string; date: string; reason: string | null }[]> {
+/** Bloqueios futuros: do salão inteiro e de cada profissional. */
+export async function mgrBlockedDays(): Promise<MgrBlock[]> {
   await requireManager();
-  return query(
-    `select id, (start_time at time zone $1)::date::text as date, reason
-       from public.blocked_slots
-      where staff_id is null and end_time > now()
-      order by start_time`,
+  return query<MgrBlock>(
+    `select b.id, b.staff_id, p.name as staff,
+            (b.start_time at time zone $1)::date::text as "from",
+            ((b.end_time at time zone $1) - interval '1 second')::date::text as "to",
+            b.reason
+       from public.blocked_slots b
+       left join public.profiles p on p.id = b.staff_id
+      where b.end_time > now()
+      order by b.start_time`,
     [TZ],
   );
+}
+
+const StaffBlock = z
+  .object({
+    staffId: z.string().uuid(),
+    from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    reason: z.string().trim().max(120).optional(),
+  })
+  .refine((b) => b.to >= b.from, { message: "O último dia tem de ser igual ou depois do primeiro." })
+  .refine((b) => (Date.parse(b.to) - Date.parse(b.from)) / 86_400_000 <= 365, { message: "No máximo um ano de cada vez." });
+
+/**
+ * Fecha a agenda de UMA profissional por um ou mais dias inteiros (viagem, férias, doença).
+ * O site, o widget e a assistente deixam de oferecer horários dela nesses dias;
+ * as outras profissionais continuam a receber marcações.
+ * Devolve quantas marcações dela já existiam nesses dias (ficam como estão: o salão decide).
+ */
+export async function mgrBlockStaff(raw: z.input<typeof StaffBlock>): Promise<Result<{ existing: number }>> {
+  await requireManager();
+  const parsed = StaffBlock.safeParse(raw);
+  if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? "Escolha a profissional e os dias.");
+  const b = parsed.data;
+  const staff = await one<{ id: string }>(`select id from public.profiles where id = $1 and role in ('staff', 'admin')`, [b.staffId]);
+  if (!staff) return fail("Profissional não encontrada.");
+  await exec(
+    `insert into public.blocked_slots (staff_id, start_time, end_time, reason)
+     values ($1, $2::date at time zone $4, ($3::date + 1) at time zone $4, nullif($5, ''))`,
+    [b.staffId, b.from, b.to, TZ, b.reason ?? ""],
+  );
+  const existing = await one<{ n: number }>(
+    `select count(*)::int as n from public.appointments
+      where staff_id = $1 and status in ('pending', 'confirmed', 'in_progress')
+        and start_time < ($3::date + 1) at time zone $4 and end_time > $2::date at time zone $4`,
+    [b.staffId, b.from, b.to, TZ],
+  );
+  siteChanged();
+  return { ok: true, data: { existing: existing?.n ?? 0 } };
 }
 
 export async function mgrBlockDay(date: string, reason: string): Promise<Result> {
