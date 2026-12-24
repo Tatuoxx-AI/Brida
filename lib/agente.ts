@@ -263,13 +263,16 @@ export async function listAppointments(ctx: AgentCtx) {
  * Marcações para os lembretes automáticos da central (24 h e 2 h antes, e o
  * agradecimento 4 h depois). Pedido de sistema, sem cliente: devolve só o
  * necessário para a mensagem — código, hora, estado, serviços, profissional,
- * primeiro nome e telefone. Janela: começou há até 24 h ou começa nas próximas 25 h.
+ * primeiro nome e telefone. Janela: começou há até 36 h (a pergunta pós-serviço de
+ * um atendimento longo ao fim do dia só sai na manhã seguinte) ou começa nas próximas 25 h.
  * Fica de fora: canceladas, faltas e as que ainda esperam o pagamento do sinal.
  */
 export async function listReminders() {
   const rows = await query<{
     code: string;
     start_time: string;
+    end_time: string;
+    has_card: boolean;
     created_at: string;
     status: string;
     services: string;
@@ -277,7 +280,7 @@ export async function listReminders() {
     name: string | null;
     phone: string | null;
   }>(
-    `select a.code, a.start_time, a.created_at, a.status::text as status,
+    `select a.code, a.start_time, a.end_time, (c.id is not null and nullif(c.phone, '') is not null) as has_card, a.created_at, a.status::text as status,
             coalesce((select string_agg(sv.name, ' + ' order by x.position)
                         from public.appointment_services x
                         join public.services sv on sv.id = x.service_id
@@ -288,7 +291,7 @@ export async function listReminders() {
        from public.appointments a
        left join public.profiles c on c.id = a.client_id
        left join public.profiles st on st.id = a.staff_id
-      where a.start_time between now() - interval '24 hours' and now() + interval '25 hours'
+      where a.start_time between now() - interval '36 hours' and now() + interval '25 hours'
         and a.status::text not in ('cancelled', 'no_show')
         and not (a.status = 'pending' and a.hold_expires_at is not null and not a.deposit_paid)
       order by a.start_time
@@ -302,6 +305,8 @@ export async function listReminders() {
       .map((r) => ({
         codigo: r.code,
         inicio: r.start_time,
+        fim: r.end_time,
+        ficha: r.has_card,
         criada: r.created_at,
         estado: r.status,
         servicos: r.services,
@@ -507,6 +512,40 @@ export async function confirmAppointment(ctx: AgentCtx, code: string) {
   if (!ap) return fail("");
   await warnManagers("Marcação confirmada (WhatsApp)", `#${ap.code} · ${fmtWhen(ap.start_time)}`, `ap-${ap.code}`);
   return json({ ok: true, marcacao: { codigo: ap.code, inicio: ap.start_time, quando: fmtWhen(ap.start_time), estado: ap.status } });
+}
+
+export const AttendanceBody = z.object({ veio: z.boolean() });
+
+/** Até quando a resposta à pergunta pós-serviço ainda conclui a marcação. */
+const ATTENDANCE_DAYS = 7;
+
+/**
+ * A cliente respondeu à pergunta pós-serviço. Veio → concluída (o trigger da base
+ * dá 1 carimbo, uma só vez por marcação); não veio → falta. Só marcações DESTE
+ * telefone, já terminadas e que a equipa ainda não fechou: o que a equipa decidiu manda.
+ */
+export async function registerAttendance(ctx: AgentCtx, code: string, body: z.infer<typeof AttendanceBody>) {
+  const clientId = await clientIdByPhone(ctx.phone);
+  if (!clientId) return json(NOT_FOUND, 404);
+  const wanted = body.veio ? "completed" : "no_show";
+  try {
+    const done = await one<{ code: string }>(
+      `update public.appointments set status = $3::public.appointment_status
+        where code = $1 and client_id = $2 and status in ('confirmed', 'in_progress')
+          and end_time <= now() and end_time > now() - make_interval(days => $4)
+        returning code`,
+      [code, clientId, wanted, ATTENDANCE_DAYS],
+    );
+    if (!done) {
+      const now = await one<{ status: string }>(`select status::text as status from public.appointments where code = $1 and client_id = $2`, [code, clientId]);
+      if (!now) return json(NOT_FOUND, 404);
+      if (now.status !== wanted) return json({ ok: false, code: "INVALID_STATUS", error: "Esta marcação já não aceita esta resposta." }, 409);
+    }
+    // novo:false = já estava assim (resposta repetida ou fechada pela equipa): não houve outro carimbo.
+    return json({ ok: true, estado: wanted, novo: !!done });
+  } catch (e) {
+    return fail(e);
+  }
 }
 
 // ---------------------------------------------------------------- humano
