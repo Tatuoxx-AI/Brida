@@ -152,19 +152,24 @@ async function clientIdByPhone(phone: string): Promise<string | null> {
 }
 
 /**
- * Ficha do PRÓPRIO número (o do WhatsApp assinado): só o nome, para a central
- * não voltar a perguntá-lo. Nunca devolve dados de outro número; sem ficha → null.
+ * Ficha do PRÓPRIO número (o do WhatsApp assinado): o nome, para a central não
+ * voltar a perguntá-lo, e o cartão de carimbos (null sem ficha). Nunca devolve dados de outro número; sem ficha → null.
  */
 export async function getClient(ctx: AgentCtx) {
-  const row = await one<{ name: string | null; visits: number }>(
-    `select p.name,
+  const row = await one<{ name: string | null; visits: number; stamps: number; required: number | null; reward: string | null }>(
+    `select p.name, p.loyalty_points as stamps, s.loyalty_stamps_required as required, s.loyalty_reward as reward,
             (select count(*)::int from public.appointments a where a.client_id = p.id and a.status = 'completed') as visits
        from public.profiles p
+       left join lateral (select loyalty_stamps_required, loyalty_reward from public.salon_settings where id = 1) s on true
       where p.phone = $1 and p.role = 'client'`,
     [ctx.phone],
   );
   const nome = row?.name?.trim();
-  return { ok: true, cliente: nome ? { nome, visitas: row!.visits } : null };
+  return {
+    ok: true,
+    cliente: nome ? { nome, visitas: row!.visits } : null,
+    cartao: row ? { carimbos: row.stamps, meta: row.required, premio: row.reward } : null,
+  };
 }
 
 // ---------------------------------------------------------------- informação

@@ -93,7 +93,9 @@ check(r.status === 200 && r.data?.marcacao?.estado === "confirmed", "\"CONFIRMAR
 
 r = await api("GET", "/api/agente/cliente");
 check(r.status === 200 && r.data?.cliente?.nome === "Ana Teste", "a ficha da Ana guarda o nome para a próxima marcação", r);
+check(Number.isInteger(r.data?.cartao?.carimbos) && r.data.cartao.meta > 0 && !!r.data.cartao.premio, "o cartão da Ana traz carimbos, meta e prémio", r);
 r = await api("GET", "/api/agente/cliente", { phone: "+351910000777" });
+check(r.data?.cartao === null, "número sem ficha não tem cartão", r);
 check(r.status === 200 && r.data?.cliente === null, "número sem ficha não vê nome nenhum", r);
 
 console.log("5) Segurança: outro telefone não mexe");
