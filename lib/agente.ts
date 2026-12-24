@@ -81,8 +81,9 @@ export async function agentRequest(req: Request, opts: { semTelefone?: boolean }
   }
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "?";
   const unauthorized = () => json({ ok: false, code: "UNAUTHORIZED", error: "Pedido não autorizado." }, 401);
+  // Cada mensagem de WhatsApp faz 2 pedidos, todos do mesmo IP (o do agente): folga para um dia cheio.
   // limite por IP (por instância — no Vercel, para um limite global use o firewall/WAF do projeto)
-  if (!rateLimit(`agente-ip:${ip}`, 300, 10 * 60_000)) return json({ ok: false, code: "RATE_LIMIT", error: "Demasiados pedidos." }, 429);
+  if (!rateLimit(`agente-ip:${ip}`, 6000, 10 * 60_000)) return json({ ok: false, code: "RATE_LIMIT", error: "Demasiados pedidos." }, 429);
 
   const raw = await req.text();
   if (raw.length > MAX_BODY) return json({ ok: false, code: "INVALID", error: "Corpo grande demais." }, 413);
@@ -98,12 +99,12 @@ export async function agentRequest(req: Request, opts: { semTelefone?: boolean }
 
   if (opts.semTelefone) {
     if (rawPhone !== "") return unauthorized();
-    if (!rateLimit("agente:sistema", 120, 10 * 60_000)) return json({ ok: false, code: "RATE_LIMIT", error: "Demasiados pedidos." }, 429);
+    if (!rateLimit("agente:sistema", 3000, 10 * 60_000)) return json({ ok: false, code: "RATE_LIMIT", error: "Demasiados pedidos." }, 429);
     return { ctx: { phone: "" }, body: null };
   }
   const phone = normalizePhone(rawPhone);
   if (!phone) return json({ ok: false, code: "INVALID_PHONE", error: "Telefone da cliente em falta ou inválido." }, 400);
-  if (!rateLimit(`agente:${phone}`, 60, 10 * 60_000)) {
+  if (!rateLimit(`agente:${phone}`, 150, 10 * 60_000)) {
     return json({ ok: false, code: "RATE_LIMIT", error: "Demasiados pedidos seguidos." }, 429);
   }
   let body: unknown = null;
@@ -303,6 +304,72 @@ export async function listReminders() {
         nome: r.name?.trim().split(/\s+/)[0] ?? null,
         telefone: r.phone,
       })),
+  };
+}
+
+export const BusyQuery = z.object({
+  de: realDate,
+  dias: z.coerce.number().int().min(1).max(62).default(31),
+});
+
+/**
+ * Tudo o que não se pode marcar, por profissional: marcações ativas, bloqueios da agenda e horas
+ * fora do horário (mesmas regras de get_available_slots). Só horas e códigos, nunca dados de clientes.
+ */
+export async function listBusy(q: z.infer<typeof BusyQuery>) {
+  const rows = await query<{ code: string | null; kind: string; staff_id: string; starts: string | Date; ends: string | Date }>(
+    `with cfg as (select timezone as tz from public.salon_settings where id = 1),
+     equipa as (select id from public.profiles where role in ('staff', 'admin') and active),
+     dias as (select d::date as dia from generate_series($1::date, $1::date + ($2::int - 1), interval '1 day') as d),
+     turnos as (
+       select e.id as staff_id, d.dia, greatest(w.start_time, b.opens_at) as t0, least(w.end_time, b.closes_at) as t1
+         from equipa e cross join dias d
+         join public.business_hours b on b.weekday = extract(dow from d.dia) and not b.is_closed
+         join public.staff_working_hours w on w.staff_id = e.id and w.weekday = b.weekday
+       union all
+       select e.id, d.dia, b.opens_at, b.closes_at
+         from equipa e cross join dias d
+         join public.business_hours b on b.weekday = extract(dow from d.dia) and not b.is_closed
+        where not exists (select 1 from public.staff_working_hours w where w.staff_id = e.id)
+     ),
+     abertos as (select t.staff_id, t.dia, t.t0, t.t1 from turnos t where t.t0 < t.t1),
+     limites as (
+       select e.id as staff_id, d.dia, a.t0, a.t1,
+              lag(a.t1) over w as antes, lead(a.t0) over w as depois
+         from equipa e cross join dias d
+         left join abertos a on a.staff_id = e.id and a.dia = d.dia
+       window w as (partition by e.id, d.dia order by a.t0)
+     ),
+     fechados as (
+       select staff_id, (dia + coalesce(antes, time '00:00')) as i, case when t0 is null then (dia + 1)::timestamp else dia + t0 end as f from limites
+       union all
+       select staff_id, dia + t1, (dia + 1)::timestamp from limites where t0 is not null and depois is null
+     )
+     select null as code, 'fechado' as kind, f.staff_id, f.i at time zone cfg.tz as starts, f.f at time zone cfg.tz as ends
+       from fechados f, cfg where f.i < f.f
+     union all
+     select a.code, 'marcacao', a.staff_id, a.start_time, a.end_time
+       from public.appointments a, cfg
+      where a.staff_id is not null
+        and a.status in ('pending', 'confirmed', 'in_progress')
+        and (a.status <> 'pending' or a.hold_expires_at is null or a.hold_expires_at > now())
+        and a.end_time > ($1::date)::timestamp at time zone cfg.tz
+        and a.start_time < ($1::date + $2::int)::timestamp at time zone cfg.tz
+     union all
+     select null, 'bloqueio', e.id, b.start_time, b.end_time
+       from public.blocked_slots b, equipa e, cfg
+      where (b.staff_id is null or b.staff_id = e.id)
+        and b.end_time > ($1::date)::timestamp at time zone cfg.tz
+        and b.start_time < ($1::date + $2::int)::timestamp at time zone cfg.tz
+     order by 4`,
+    [q.de, q.dias],
+  );
+  const iso = (v: string | Date) => new Date(v).toISOString();
+  return {
+    ok: true,
+    de: q.de,
+    dias: q.dias,
+    ocupado: rows.map((r) => ({ codigo: r.code, tipo: r.kind, profissional: r.staff_id, inicio: iso(r.starts), fim: iso(r.ends) })),
   };
 }
 
