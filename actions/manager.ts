@@ -2,6 +2,7 @@
 
 import { headers } from "next/headers";
 import { revalidatePath } from "next/cache";
+import { after } from "next/server";
 import { z } from "zod";
 import { dbErrorMessage, exec, one, query } from "@/lib/db";
 import { checkPassword, endManagerSession, requireManager, startManagerSession } from "@/lib/manager-auth";
@@ -13,6 +14,8 @@ import { invalidateAgentCache } from "@/lib/ai/agent";
 import { notifyTelegram } from "@/lib/notify";
 import { open, seal } from "@/lib/secret-box";
 import { pushToManagers } from "@/lib/push";
+import { cardPath, notifyStamps, renewCard, siteOrigin } from "@/lib/cartao";
+import { whatsappLink } from "@/lib/format";
 import { translateObject } from "@/lib/ai/translate";
 import { resolveContent } from "@/lib/site-data";
 import { DEFAULT_CONTENT, NEUTRAL_KEYS, type ContentKey, type Review, type SiteContent, type Stat } from "@/lib/i18n/content";
@@ -199,6 +202,7 @@ export async function mgrSetStatus(id: string, status: AppointmentStatus): Promi
         where id = $1`,
       [id, status],
     );
+    if (status === "completed") after(() => notifyStamps(null));
     return { ok: true };
   } catch (e) {
     // voltar a ativar uma marcação cancelada pode chocar com outra no mesmo horário
@@ -501,10 +505,22 @@ export async function mgrAdjustStamps(clientId: string, delta: number): Promise<
   const d = z.number().int().min(-50).max(50).refine((n) => n !== 0).parse(delta);
   try {
     await exec(`insert into public.loyalty_transactions (client_id, points, reason) values ($1, $2, 'Ajuste no painel')`, [clientId, d]);
+    after(() => notifyStamps(clientId));
     return { ok: true };
   } catch {
     return fail("A cliente não tem carimbos suficientes.");
   }
+}
+
+/** Link pessoal do cartão no telemóvel. `renew` anula o anterior e os avisos ligados a ele. */
+export async function mgrCardLink(clientId: string, renew = false): Promise<Result<{ url: string; whatsapp: string | null }>> {
+  await requireManager();
+  z.string().uuid().parse(clientId);
+  const path = await (renew === true ? renewCard(clientId) : cardPath(clientId));
+  if (!path) return fail("Cliente não encontrada.");
+  const url = `${await siteOrigin()}${path}`;
+  const c = await one<{ phone: string | null }>(`select phone from public.profiles where id = $1`, [clientId]);
+  return { ok: true, data: { url, whatsapp: c?.phone ? whatsappLink(c.phone, `Olá! Aqui está o seu cartão de carimbos do salão, para ter sempre no telemóvel: ${url}`) : null } };
 }
 
 // =============================================================================
@@ -968,6 +984,7 @@ export async function mgrRedeem(input: { redemptionId?: string; clientId?: strin
         `Troca no balcão: ${s.loyalty_reward}`,
       ]);
     }
+    if (input.approve) after(() => notifyStamps(null));
     return { ok: true };
   } catch {
     return fail("A cliente não tem carimbos suficientes.");

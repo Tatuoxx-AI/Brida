@@ -31,4 +31,15 @@ export function appIconSvg(): string {
 </svg>`;
 }
 
+/** Carimbo do cartão (o mesmo desenho de components/shared/BStamp), para imagens geradas no servidor. */
+export function stampSvg(): string {
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+<defs>${GRADIENT}<radialGradient id="bg" cx="0.3" cy="0.25" r="0.9"><stop offset="0" stop-color="#2a2318"/><stop offset="1" stop-color="#0b0a09"/></radialGradient></defs>
+<rect x="3" y="3" width="94" height="94" rx="14" fill="url(#bg)" stroke="url(#g)" stroke-width="2.5"/>
+<g transform="translate(50 51) scale(0.74) translate(-55 -53)">
+<path d="${B_PATH}" fill="url(#g)" fill-rule="evenodd" stroke="#000" stroke-width="5" stroke-linejoin="round" paint-order="stroke"/>
+</g>
+</svg>`;
+}
+
 export const svgDataUri = (svg: string) => `data:image/svg+xml;base64,${Buffer.from(svg).toString("base64")}`;

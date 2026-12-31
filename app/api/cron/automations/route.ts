@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { timingSafeEqual } from "node:crypto";
+import { notifyRebook, notifyStamps } from "@/lib/cartao";
 import { exec, one, query } from "@/lib/db";
 import { sendWhatsApp, whatsappReady } from "@/lib/whatsapp";
 
@@ -7,7 +8,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 /**
- * Automações agendadas (painel → Automação): lembrete 24 h antes e aniversários.
+ * Automações agendadas: avisos do cartão no telemóvel e (painel → Automação) lembrete 24 h antes e aniversários.
  * Corre uma vez por dia (~9h de Lisboa; o plano Hobby da Vercel só permite crons diários)
  * com o cabeçalho  Authorization: Bearer <CRON_SECRET>  (a Vercel envia-o sozinha).
  * O lembrete vai para todas as marcações confirmadas de amanhã.
@@ -19,10 +20,14 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "unauthorized" }, { status: 401 });
   }
 
+  // cartão no telemóvel: não depende do WhatsApp. O de carimbos é a rede de segurança dos que falharam na hora.
+  const cardNotices = await notifyStamps(null);
+  const rebookNotices = await notifyRebook();
+
   const s = await one<{ reminder_24h: boolean; birthday_message: boolean; name: string; timezone: string }>(
     `select reminder_24h, birthday_message, name, timezone from public.salon_settings where id = 1`,
   );
-  if (!s || !(await whatsappReady())) return NextResponse.json({ ok: true, skipped: "whatsapp não configurado" });
+  if (!s || !(await whatsappReady())) return NextResponse.json({ ok: true, skipped: "whatsapp não configurado", cardNotices, rebookNotices });
 
   let reminders = 0;
   let birthdays = 0;
@@ -64,5 +69,5 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  return NextResponse.json({ ok: true, reminders, birthdays });
+  return NextResponse.json({ ok: true, reminders, birthdays, cardNotices, rebookNotices });
 }

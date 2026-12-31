@@ -4,6 +4,7 @@ import { getLocale } from "@/lib/i18n/server";
 import { UI } from "@/lib/i18n/ui";
 import { LOCALE_INFO } from "@/lib/i18n/locales";
 import { myAppointments } from "@/actions/client";
+import { rewardIn } from "@/lib/cartao";
 import { one } from "@/lib/db";
 import { ladderFor } from "@/lib/invite";
 import { MyProfile } from "@/components/site/MyProfile";
@@ -11,17 +12,6 @@ import { InviteLadder } from "@/components/site/InviteLadder";
 
 export const metadata: Metadata = { title: "Perfil", robots: { index: false } };
 export const dynamic = "force-dynamic";
-
-// recompensa de origem já traduzida; a que a dona escrever é traduzida pela IA ao guardar
-const DEFAULT_REWARD: Record<string, string> = {
-  pt: "Uma hidratação grátis",
-  en: "A free deep-conditioning treatment",
-  fr: "Un soin hydratant offert",
-  es: "Una hidratación gratis",
-  de: "Eine gratis Feuchtigkeitspflege",
-};
-const rewardIn = (locale: string, reward: string, translated: string | null | undefined) =>
-  locale === "pt" ? reward : reward === DEFAULT_REWARD.pt ? DEFAULT_REWARD[locale] : (translated ?? reward);
 
 export default async function PerfilPage() {
   const [locale, me] = await Promise.all([getLocale(), currentClient()]);

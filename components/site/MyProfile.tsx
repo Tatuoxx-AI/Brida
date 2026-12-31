@@ -4,7 +4,8 @@ import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { CalendarCheck, Loader2, LogOut } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { useT } from "@/lib/i18n/client";
+import { CARD_TEXTS } from "@/lib/i18n/cartao";
+import { useLocale, useT } from "@/lib/i18n/client";
 import { cancelMyAppointment, createMyProfile, forgetThisDevice, requestMyReward, updateMyProfile, type MyAppointment } from "@/actions/client";
 import { LoyaltyCard } from "@/components/shared/LoyaltyCard";
 import type { ClientMe } from "@/lib/client-session";
@@ -28,6 +29,7 @@ export function MyProfile({
   today: string;
 }) {
   const t = useT();
+  const locale = useLocale();
   const router = useRouter();
   const [pending, start] = useTransition();
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
@@ -161,6 +163,11 @@ export function MyProfile({
             labels={{ client: t.me.client, stamps: t.me.stamps, equals: t.me.equals, flip: t.me.flip, rules: t.me.rules }}
           />
         </div>
+        <p className="mt-5 text-center text-sm">
+          <a href="/cartao" className="inline-flex min-h-11 items-center text-accent underline-offset-4 hover:underline">
+            {CARD_TEXTS[locale].install}
+          </a>
+        </p>
         {canRedeem && (
           <div className="mt-5 text-center">
             <button

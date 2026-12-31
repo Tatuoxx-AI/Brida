@@ -17,34 +17,38 @@ function setup(): boolean {
   return true;
 }
 
+type Subscription = { id: string; endpoint: string; p256dh: string; auth: string };
+
+/** Envia para um aparelho. Os que deixaram de existir são apagados da tabela. */
+async function sendTo(table: "push_subscriptions" | "card_push_subscriptions", s: Subscription, payload: PushPayload): Promise<boolean> {
+  if (!setup()) return false;
+  try {
+    await webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } }, JSON.stringify(payload), {
+      TTL: 60 * 60 * 24,
+      urgency: "high",
+      timeout: 10_000,
+    });
+    await exec(`update public.${table} set last_ok_at = now() where id = $1`, [s.id]);
+    return true;
+  } catch (e) {
+    const status = (e as { statusCode?: number }).statusCode;
+    if (status === 404 || status === 410) await exec(`delete from public.${table} where id = $1`, [s.id]).catch(() => {});
+    else console.error("[push]", status, (e as Error).message);
+    return false;
+  }
+}
+
+/** Aviso no cartão de uma cliente (ver lib/cartao.ts). */
+export const pushToCard = (s: Subscription, payload: PushPayload) => sendTo("card_push_subscriptions", s, payload);
+
 export type PushPayload = { title: string; body: string; tag?: string; url?: string };
 
 /** Envia para todos os aparelhos registados. Devolve quantos receberam. */
 export async function pushToManagers(payload: PushPayload): Promise<number> {
   if (!setup()) return 0;
-  const subs = await query<{ id: string; endpoint: string; p256dh: string; auth: string }>(
+  const subs = await query<Subscription>(
     `select id, endpoint, p256dh, auth from public.push_subscriptions`,
   );
-  let sent = 0;
-  await Promise.all(
-    subs.map(async (s) => {
-      try {
-        await webpush.sendNotification(
-          { endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
-          JSON.stringify(payload),
-          { TTL: 60 * 60 * 24, urgency: "high" },
-        );
-        sent++;
-        await exec(`update public.push_subscriptions set last_ok_at = now() where id = $1`, [s.id]);
-      } catch (e) {
-        const status = (e as { statusCode?: number }).statusCode;
-        if (status === 404 || status === 410) {
-          await exec(`delete from public.push_subscriptions where id = $1`, [s.id]);
-        } else {
-          console.error("[push]", status, (e as Error).message);
-        }
-      }
-    }),
-  );
-  return sent;
+  const sent = await Promise.all(subs.map((s) => sendTo("push_subscriptions", s, payload)));
+  return sent.filter(Boolean).length;
 }

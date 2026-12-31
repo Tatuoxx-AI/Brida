@@ -2,9 +2,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
-import { Minus, Plus } from "lucide-react";
+import { Copy, Download, Link2, MessageCircle, Minus, Plus, RefreshCw } from "lucide-react";
 import {
   mgrAdjustStamps,
+  mgrCardLink,
   mgrClients,
   mgrInviteSettings,
   mgrLoyalty,
@@ -37,6 +38,29 @@ export function LoyaltyTab() {
   return (
     <div className="mx-auto max-w-3xl space-y-10">
       <StampsManager required={data.stampsRequired} reward={data.reward} onChange={load} />
+
+      <section className="space-y-3">
+        <H2>Cartão no telemóvel</H2>
+        <p className="text-sm text-muted-foreground">
+          Imprima este QR e ponha-o ao balcão. A cliente lê-o, envia a mensagem que já aparece escrita e recebe no WhatsApp o link do cartão dela.
+        </p>
+        <Card className="flex flex-wrap items-center gap-5">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/cartao/qr" alt="QR do cartão de carimbos" width={160} height={160} className="rounded-xl" />
+          <div className="space-y-3">
+            <p className="text-sm text-muted-foreground" suppressHydrationWarning>
+              Abre: {typeof window === "undefined" ? "" : window.location.host}/cartao
+            </p>
+          <a
+            href="/cartao/qr"
+            download="qr-cartao-brida.png"
+            className="inline-flex min-h-11 items-center gap-2 rounded-full border border-gold/40 px-5 text-sm transition hover:border-gold"
+          >
+            <Download className="size-4" /> Guardar para imprimir
+          </a>
+          </div>
+        </Card>
+      </section>
 
       <ConvitesConfig />
 
@@ -171,6 +195,7 @@ function StampsManager({ required, reward, onChange }: { required: number; rewar
                       <Plus className="size-4" /> Dar carimbo
                     </Btn>
                   </div>
+                  <CardLink clientId={c.id} />
                 </div>
               )}
             </li>
@@ -178,6 +203,65 @@ function StampsManager({ required, reward, onChange }: { required: number; rewar
         </ul>
       )}
     </section>
+  );
+}
+
+/** Link pessoal do cartão: copiar, enviar pelo WhatsApp ou trocar por um novo. */
+function CardLink({ clientId }: { clientId: string }) {
+  const [link, setLink] = useState<{ url: string; whatsapp: string | null } | null>(null);
+  const [busy, setBusy] = useState(false);
+  const flash = useFlash();
+  const get = async (renew: boolean) => {
+    setBusy(true);
+    try {
+      const r = await mgrCardLink(clientId, renew);
+      if (r.ok && r.data) setLink(r.data);
+      if (!r.ok || renew) flash.show(r, "Link novo criado. O antigo deixou de funcionar ✓");
+    } catch {
+      flash.show({ ok: false, error: "Não foi possível. Tente outra vez." });
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!link)
+    return (
+      <div className="space-y-2 text-center">
+        <Btn variant="ghost" disabled={busy} onClick={() => get(false)}>
+          <Link2 className="size-4" /> Link do cartão
+        </Btn>
+        {flash.node}
+      </div>
+    );
+  return (
+    <div className="space-y-3 text-center">
+      <input readOnly value={link.url} onFocus={(e) => e.target.select()} className={inputCls} aria-label="Link do cartão" />
+      <div className="flex flex-wrap justify-center gap-2">
+        {link.whatsapp && (
+          <a href={link.whatsapp} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 rounded-full bg-gold px-5 text-sm font-medium text-black">
+            <MessageCircle className="size-4" /> Enviar por WhatsApp
+          </a>
+        )}
+        <Btn
+          variant="ghost"
+          onClick={() =>
+            navigator.clipboard.writeText(link.url).then(
+              () => flash.show({ ok: true }, "Link copiado ✓"),
+              () => flash.show({ ok: false, error: "Não foi possível copiar. Selecione o link em cima." }),
+            )
+          }
+        >
+          <Copy className="size-4" /> Copiar
+        </Btn>
+        <Btn
+          variant="ghost"
+          disabled={busy}
+          onClick={() => confirm("O link antigo deixa de funcionar e a cliente tem de instalar o cartão outra vez. Continuar?") && get(true)}
+        >
+          <RefreshCw className="size-4" /> Criar link novo
+        </Btn>
+      </div>
+      {flash.node}
+    </div>
   );
 }
 

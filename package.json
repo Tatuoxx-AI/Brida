@@ -11,6 +11,8 @@
     "db:types": "supabase gen types typescript --project-id \"$SUPABASE_PROJECT_ID\" --schema public > types/database.generated.ts",
     "db:check": "node supabase/check-schema.mjs",
     "db:check-008": "node supabase/check-008.mjs",
+    "db:check-009": "node supabase/check-009.mjs",
+    "cartao:check": "node scripts/check-cartao.mjs",
     "agente:check": "node scripts/check-agente-api.mjs",
     "presenca:check": "node scripts/check-presenca.mjs"
   },

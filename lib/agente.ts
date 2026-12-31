@@ -1,10 +1,12 @@
 import "server-only";
+import { after } from "next/server";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { dbErrorMessage, one, query } from "@/lib/db";
 import { bookingError, createBooking } from "@/lib/booking";
 import { getWeekSlots } from "@/actions/agenda";
 import { normalizePhone } from "@/lib/phone";
+import { cardPath, notifyStamps, siteOrigin } from "@/lib/cartao";
 import { rateLimit } from "@/lib/rate-limit";
 import { notifyTelegram } from "@/lib/notify";
 import { pushToManagers } from "@/lib/push";
@@ -170,6 +172,15 @@ export async function getClient(ctx: AgentCtx) {
     cliente: nome ? { nome, visitas: row!.visits } : null,
     cartao: row ? { carimbos: row.stamps, meta: row.required, premio: row.reward } : null,
   };
+}
+
+/** Link pessoal do cartão no telemóvel. Só para o próprio número; sem ficha → null. */
+export async function getCardLink(ctx: AgentCtx) {
+  const id = await clientIdByPhone(ctx.phone);
+  const path = id && (await cardPath(id));
+  if (!path) return { ok: true, cartao: null };
+  const link = `${await siteOrigin()}${path}`;
+  return { ok: true, cartao: { link, imagem: `${link}/imagem` } };
 }
 
 // ---------------------------------------------------------------- informação
@@ -541,6 +552,7 @@ export async function registerAttendance(ctx: AgentCtx, code: string, body: z.in
       if (!now) return json(NOT_FOUND, 404);
       if (now.status !== wanted) return json({ ok: false, code: "INVALID_STATUS", error: "Esta marcação já não aceita esta resposta." }, 409);
     }
+    if (done && body.veio) after(() => notifyStamps(clientId));
     // novo:false = já estava assim (resposta repetida ou fechada pela equipa): não houve outro carimbo.
     return json({ ok: true, estado: wanted, novo: !!done });
   } catch (e) {

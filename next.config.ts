@@ -45,6 +45,8 @@ const nextConfig: NextConfig = {
           ...(dev ? [] : [{ key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains; preload" }]),
         ],
       },
+      // o link pessoal do cartão não segue no Referer
+      { source: "/cartao/:path*", headers: [{ key: "Referrer-Policy", value: "no-referrer" }] },
     ];
   },
 };
